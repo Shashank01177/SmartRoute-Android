@@ -2,6 +2,13 @@
 
 SmartRoute is a minimal Android WireGuard client for automatic full-device VPN routing.
 
+## 📥 Download SmartRoute APK
+
+**Direct APK download:**  
+https://github.com/Shashank01177/SmartRoute-Android/releases/latest/download/SmartRoute.apk
+
+Copy the link above or tap it to download the latest published APK directly. The link becomes available after a successful GitHub Actions build publishes a release.
+
 ## What it does
 - Imports a standard WireGuard `.conf` file.
 - Requests Android VPN permission.
@@ -14,12 +21,11 @@ SmartRoute does not include or create a VPN server. You must supply a valid Wire
 
 The configuration contains private key material. It is saved in this app's private preferences on the phone and is not sent to this repository by the app. Do not commit your personal `.conf` file, private key, or server credentials to GitHub.
 
-## Build APK on your phone
+## Build APK manually
 1. Open the repository's **Actions** tab.
 2. Select **Build SmartRoute APK**.
-3. Tap **Run workflow** on the `main` branch.
-4. When the run finishes successfully, open it and download the `SmartRoute-debug-apk` artifact.
-5. Extract the ZIP and install `app-debug.apk` on your Android phone. Allow installation from your browser/files app if Android asks.
+3. When the run finishes successfully, open it and download the `SmartRoute-debug-apk` artifact if you need the workflow artifact instead of the Release download.
+4. Extract the ZIP and install `app-debug.apk` on your Android phone. Allow installation from your browser/files app if Android asks.
 
 The workflow also runs automatically after pushes to `main`.
 
