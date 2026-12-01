@@ -1,40 +1,74 @@
 package com.smartroute.app;
 
 import android.app.Activity;
-import android.os.Bundle;
 import android.content.Context;
+import android.content.Intent;
+import android.net.VpnService;
+import android.os.Bundle;
+import android.graphics.Typeface;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.net.wifi.WifiManager;
-import android.net.wifi.WifiInfo;
-import android.graphics.Typeface;
-import android.view.View;
+import android.net.NetworkRequest;
+import android.net.Uri;
+import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
-import java.net.InetAddress;
-import java.net.HttpURLConnection;
-import java.net.Socket;
-import java.net.URL;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Locale;
+import android.widget.Toast;
+
+import com.wireguard.android.backend.GoBackend;
+import com.wireguard.android.backend.Tunnel;
+import com.wireguard.android.backend.Tunnel.State;
+import com.wireguard.config.Config;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.StringReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
+    private static final int PICK_CONFIG = 41;
+    private static final int VPN_PERMISSION = 42;
+    private static final String PREFS = "smartroute_settings";
+    private static final String CONFIG_KEY = "wireguard_config";
+
     private TextView status;
-    private Button runButton;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private Button connectButton;
+    private Button importButton;
+    private GoBackend backend;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private boolean wantsConnection = false;
+    private boolean permissionPending = false;
+
+    private final Tunnel tunnel = new Tunnel() {
+        @Override public String getName() { return "SmartRoute"; }
+        @Override public void onStateChange(State newState) {
+            runOnUiThread(() -> showState(newState == State.UP));
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        backend = new GoBackend(this);
+        buildUi();
+        String saved = getPreferences(Context.MODE_PRIVATE).getString(CONFIG_KEY, null);
+        if (saved == null) {
+            status.setText("Import a WireGuard .conf file to set up your secure route. No server is configured yet.");
+            connectButton.setEnabled(false);
+        } else {
+            status.setText("Configuration saved. Tap Connect to start automatic full-device routing.");
+            connectButton.setEnabled(true);
+        }
+        registerReconnectListener();
+    }
+
+    private void buildUi() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(28, 36, 28, 24);
+        page.setGravity(Gravity.CENTER_HORIZONTAL);
+        page.setPadding(28, 44, 28, 28);
         page.setBackgroundColor(0xFFF5F7FB);
 
         TextView title = new TextView(this);
@@ -45,175 +79,154 @@ public class MainActivity extends Activity {
         page.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Wi-Fi performance and service diagnostics");
+        subtitle.setText("Automatic encrypted routing");
         subtitle.setTextSize(15);
         subtitle.setTextColor(0xFF475569);
         page.addView(subtitle);
 
-        runButton = new Button(this);
-        runButton.setText("DIAGNOSE NETWORK");
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, -2);
-        bp.topMargin = 24;
-        page.addView(runButton, bp);
-
         status = new TextView(this);
-        status.setText("Ready. Connect to the Wi-Fi you want to test, then tap Diagnose Network.\n\nThe test measures connection quality and checks selected service endpoints. It does not change your network route.");
-        status.setTextSize(15);
+        status.setText("Preparing VPN…");
+        status.setTextSize(16);
         status.setTextColor(0xFF1E293B);
-        status.setPadding(0, 24, 0, 0);
+        status.setPadding(0, 36, 0, 28);
         page.addView(status);
 
+        connectButton = new Button(this);
+        connectButton.setText("CONNECT");
+        page.addView(connectButton, new LinearLayout.LayoutParams(-1, -2));
+
+        importButton = new Button(this);
+        importButton.setText("IMPORT VPN CONFIGURATION");
+        page.addView(importButton, new LinearLayout.LayoutParams(-1, -2));
+
         TextView note = new TextView(this);
-        note.setText("\nFor a fair comparison, run the same test on college Wi-Fi and mobile data. Speed-test results depend on the test server and current network conditions.");
+        note.setText("\nSmartRoute sends all phone traffic through your WireGuard server while connected. Import a trusted .conf file. Your configuration is stored on this phone and is not uploaded by SmartRoute.");
         note.setTextSize(13);
         note.setTextColor(0xFF64748B);
         page.addView(note);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(page);
-        setContentView(scroll);
-        runButton.setOnClickListener(v -> runChecks());
+        setContentView(page);
+        connectButton.setOnClickListener(v -> toggleConnection());
+        importButton.setOnClickListener(v -> chooseConfig());
     }
 
-    private void runChecks() {
-        runButton.setEnabled(false);
-        status.setText("Diagnosing network… This may take 20–40 seconds.");
-        executor.execute(() -> {
-            StringBuilder out = new StringBuilder();
-            ConnectivityManager cm = (ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
-            Network network = cm == null ? null : cm.getActiveNetwork();
-            NetworkCapabilities caps = network == null || cm == null ? null : cm.getNetworkCapabilities(network);
-            boolean connected = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-            out.append("SMARTROUTE NETWORK REPORT\n");
-            out.append("========================\n");
-            out.append("Internet-capable network: ").append(connected ? "YES" : "NO").append("\n");
-            if (caps != null) {
-                out.append("Transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "Wi-Fi" :
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "Mobile data" : "Other").append("\n");
-                out.append("Estimated link downstream: ").append(caps.getLinkDownstreamBandwidthKbps()).append(" Kbps\n");
-                out.append("Estimated link upstream: ").append(caps.getLinkUpstreamBandwidthKbps()).append(" Kbps\n");
-                if (android.os.Build.VERSION.SDK_INT >= 29) {
-                    int signal = caps.getSignalStrength();
-                    if (signal != Integer.MIN_VALUE) out.append("Reported signal strength: ").append(signal).append(" dBm\n");
+    private void chooseConfig() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, PICK_CONFIG);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PICK_CONFIG && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(getContentResolver().openInputStream(uri)))) {
+                StringBuilder text = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) text.append(line).append('\n');
+                String configText = text.toString();
+                if (!configText.contains("[Interface]") || !configText.contains("[Peer]") || !configText.contains("0.0.0.0/0")) {
+                    status.setText("That file does not look like a full-device WireGuard configuration. Import a trusted .conf with AllowedIPs = 0.0.0.0/0.");
+                    return;
                 }
+                Config.parse(new BufferedReader(new StringReader(configText)));
+                getPreferences(Context.MODE_PRIVATE).edit().putString(CONFIG_KEY, configText).apply();
+                connectButton.setEnabled(true);
+                status.setText("WireGuard configuration imported. Tap Connect.");
+                Toast.makeText(this, "Configuration saved on this phone", Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                status.setText("Could not import configuration: " + e.getMessage());
             }
-            out.append("\nDNS LOOKUP TIME\n");
-            testDns(out, "Google", "google.com");
-            testDns(out, "Instagram website", "www.instagram.com");
-            testDns(out, "Instagram media domain", "scontent.cdninstagram.com");
-            testDns(out, "Telegram", "telegram.org");
+        } else if (requestCode == VPN_PERMISSION) {
+            permissionPending = false;
+            if (resultCode == RESULT_OK) startTunnel();
+            else status.setText("VPN permission was not granted.");
+        }
+    }
 
-            out.append("\nCONNECTION LATENCY (TCP to port 443)\n");
-            measureLatency(out, "Google", "google.com");
-            measureLatency(out, "Instagram", "www.instagram.com");
-            measureLatency(out, "Telegram", "telegram.org");
-
-            out.append("\nHTTPS REACHABILITY\n");
-            testHttps(out, "General internet", "https://connectivitycheck.gstatic.com/generate_204");
-            testHttps(out, "Instagram website", "https://www.instagram.com/");
-            testHttps(out, "Instagram media host", "https://scontent.cdninstagram.com/");
-            testHttps(out, "Telegram website", "https://telegram.org/");
-
-            out.append("\nDOWNLOAD TEST\n");
-            testDownload(out);
-
-            out.append("\nINTERPRETATION\n");
-            out.append("• High latency or variable timings can indicate congestion or a slow route.\n");
-            out.append("• DNS failures indicate name-lookup problems for that host.\n");
-            out.append("• HTTPS failures indicate that this test could not reach that endpoint.\n");
-            out.append("• A slow download can indicate limited throughput, congestion, or a slow test server.\n");
-            out.append("\nIMPORTANT LIMITS\n");
-            out.append("This app measures from the phone; it cannot inspect college router rules or read Instagram/Telegram internal error messages. A website/media-host check does not prove every app feature is reachable. TCP checks are not a direct measurement of UDP/QUIC or packet loss.");
-            runOnUiThread(() -> {
-                status.setText(out.toString());
-                runButton.setEnabled(true);
+    private void toggleConnection() {
+        if (backend.getState(tunnel) == State.UP) {
+            wantsConnection = false;
+            worker.execute(() -> {
+                try {
+                    backend.setState(tunnel, State.DOWN, null);
+                    runOnUiThread(() -> {
+                        connectButton.setText("CONNECT");
+                        status.setText("Disconnected.");
+                    });
+                } catch (Exception e) { showError(e); }
             });
+            return;
+        }
+        String saved = getPreferences(Context.MODE_PRIVATE).getString(CONFIG_KEY, null);
+        if (saved == null) {
+            status.setText("Import a WireGuard configuration first.");
+            return;
+        }
+        Intent permission = VpnService.prepare(this);
+        if (permission != null) {
+            permissionPending = true;
+            startActivityForResult(permission, VPN_PERMISSION);
+        } else startTunnel();
+    }
+
+    private void startTunnel() {
+        if (permissionPending) return;
+        wantsConnection = true;
+        connectButton.setEnabled(false);
+        status.setText("Connecting to your WireGuard server…");
+        worker.execute(() -> {
+            try {
+                String raw = getPreferences(Context.MODE_PRIVATE).getString(CONFIG_KEY, null);
+                if (raw == null) throw new IllegalStateException("No VPN configuration imported.");
+                Config config = Config.parse(new BufferedReader(new StringReader(raw)));
+                backend.setState(tunnel, State.UP, config);
+                runOnUiThread(() -> {
+                    connectButton.setEnabled(true);
+                    connectButton.setText("DISCONNECT");
+                    status.setText("Connected. Automatic full-device routing is active.");
+                });
+            } catch (Exception e) {
+                wantsConnection = false;
+                showError(e);
+            }
         });
     }
 
-    private void testDns(StringBuilder out, String label, String host) {
-        long start = System.nanoTime();
-        try {
-            InetAddress[] addresses = InetAddress.getAllByName(host);
-            long ms = (System.nanoTime() - start) / 1_000_000;
-            out.append("PASS  ").append(label).append(": ").append(ms).append(" ms (")
-                .append(addresses.length).append(" address(es))\n");
-        } catch (Exception e) {
-            out.append("FAIL  ").append(label).append(": ").append(e.getClass().getSimpleName()).append("\n");
-        }
+    private void showState(boolean up) {
+        connectButton.setText(up ? "DISCONNECT" : "CONNECT");
+        connectButton.setEnabled(true);
+        status.setText(up ? "Connected. Automatic full-device routing is active." : "Disconnected.");
     }
 
-    private void measureLatency(StringBuilder out, String label, String host) {
-        List<Long> times = new ArrayList<>();
-        int failures = 0;
-        for (int i = 0; i < 3; i++) {
-            long start = System.nanoTime();
-            try (Socket socket = new Socket()) {
-                socket.connect(new java.net.InetSocketAddress(host, 443), 4500);
-                times.add((System.nanoTime() - start) / 1_000_000);
-            } catch (Exception e) { failures++; }
-        }
-        if (times.isEmpty()) {
-            out.append("FAIL  ").append(label).append(": all 3 TCP connection attempts failed\n");
-        } else {
-            Collections.sort(times);
-            long median = times.get(times.size() / 2);
-            long spread = times.get(times.size() - 1) - times.get(0);
-            out.append("PASS  ").append(label).append(": median ").append(median)
-                .append(" ms; timing spread ").append(spread).append(" ms; failed attempts ")
-                .append(failures).append("/3\n");
-        }
+    private void showError(Exception e) {
+        runOnUiThread(() -> {
+            connectButton.setEnabled(true);
+            connectButton.setText("CONNECT");
+            status.setText("Connection failed: " + e.getMessage() + "\nCheck the imported server configuration and internet access.");
+        });
     }
 
-    private void testHttps(StringBuilder out, String label, String address) {
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection)new URL(address).openConnection();
-            connection.setConnectTimeout(6000);
-            connection.setReadTimeout(6000);
-            connection.setRequestMethod("GET");
-            connection.setInstanceFollowRedirects(true);
-            connection.setRequestProperty("User-Agent", "SmartRoute-Diagnostics/1.1");
-            int code = connection.getResponseCode();
-            out.append(code >= 200 && code < 500 ? "PASS  " : "CHECK  ")
-                .append(label).append(": HTTP ").append(code).append("\n");
-        } catch (Exception e) {
-            out.append("FAIL  ").append(label).append(": ").append(e.getClass().getSimpleName()).append("\n");
-        } finally {
-            if (connection != null) connection.disconnect();
-        }
-    }
-
-    private void testDownload(StringBuilder out) {
-        HttpURLConnection connection = null;
-        try {
-            URL url = new URL("https://speed.cloudflare.com/__down?bytes=1000000");
-            connection = (HttpURLConnection)url.openConnection();
-            connection.setConnectTimeout(8000);
-            connection.setReadTimeout(12000);
-            connection.setRequestProperty("User-Agent", "SmartRoute-Diagnostics/1.1");
-            long start = System.nanoTime();
-            int total = 0;
-            byte[] buffer = new byte[8192];
-            try (java.io.InputStream in = connection.getInputStream()) {
-                int count;
-                while ((count = in.read(buffer)) != -1) total += count;
+    private void registerReconnectListener() {
+        if (android.os.Build.VERSION.SDK_INT < 24) return;
+        ConnectivityManager cm = (ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return;
+        cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) {
+                if (wantsConnection && backend.getState(tunnel) != State.UP) {
+                    runOnUiThread(() -> status.setText("Network restored. Reconnecting…"));
+                    startTunnel();
+                }
             }
-            double seconds = (System.nanoTime() - start) / 1_000_000_000.0;
-            double mbps = seconds > 0 ? (total * 8.0 / 1_000_000.0) / seconds : 0;
-            out.append("Downloaded ").append(total).append(" bytes in ")
-                .append(String.format(Locale.US, "%.2f", seconds)).append(" s; measured ")
-                .append(String.format(Locale.US, "%.2f", mbps)).append(" Mbps\n");
-        } catch (Exception e) {
-            out.append("Download test failed: ").append(e.getClass().getSimpleName())
-                .append(". The speed-test host may be unavailable on this network.\n");
-        } finally {
-            if (connection != null) connection.disconnect();
-        }
+            @Override public void onLost(Network network) {
+                if (wantsConnection) runOnUiThread(() -> status.setText("Network changed. Waiting to reconnect…"));
+            }
+        });
     }
 
     @Override protected void onDestroy() {
         super.onDestroy();
-        executor.shutdownNow();
+        worker.shutdown();
     }
 }
