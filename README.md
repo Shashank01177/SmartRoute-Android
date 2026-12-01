@@ -1,17 +1,33 @@
 # SmartRoute
 
-SmartRoute is an Android network diagnostics app.
+SmartRoute is a minimal Android WireGuard client for automatic full-device VPN routing.
 
-## Diagnostics
-- Detects whether Android reports an active internet-capable network and its transport type.
-- Displays Android's estimated link bandwidth and signal strength when available.
-- Times DNS lookups for Google, Instagram website/media host, and Telegram.
-- Measures repeated TCP connection latency to selected HTTPS hosts, including median timing, timing spread, and failed attempts.
-- Checks HTTPS reachability for general internet, Instagram website/media host, and Telegram.
-- Downloads a 1 MB test payload from Cloudflare and estimates throughput.
+## What it does
+- Imports a standard WireGuard `.conf` file.
+- Requests Android VPN permission.
+- Starts and stops a real WireGuard tunnel using the official embeddable WireGuard tunnel library.
+- Routes all phone traffic through the tunnel when connected, based on the imported configuration.
+- Attempts to reconnect after the default network returns while the app process is alive.
 
-## Build and download
-Pushes to `main` trigger the **Build SmartRoute APK** GitHub Actions workflow. Open the repository's Actions tab, select the latest successful run, and download the `SmartRoute-debug-apk` artifact. The artifact is retained for 14 days.
+## Required server configuration
+SmartRoute does not include or create a VPN server. You must supply a valid WireGuard client configuration from a server you control or a trusted VPN provider. The peer must allow full-device routing, normally with `AllowedIPs = 0.0.0.0/0, ::/0` (IPv4 full-route is required by the current import check).
 
-## Important limitations
-This is a diagnostic tool only. It does not implement a VPN, proxy, traffic interception, or selective routing. Measurements are from the phone and cannot inspect college router settings or read private error messages inside other apps. TCP latency tests do not directly measure UDP/QUIC performance or packet loss. The tested Instagram media hostname is only a sample and may not represent every media server used by Instagram. A successful test does not guarantee all app features will work. A failed endpoint test may also reflect server-side or regional issues rather than deliberate blocking.
+The configuration contains private key material. It is saved in this app's private preferences on the phone and is not sent to this repository by the app. Do not commit your personal `.conf` file, private key, or server credentials to GitHub.
+
+## Build APK on your phone
+1. Open the repository's **Actions** tab.
+2. Select **Build SmartRoute APK**.
+3. Tap **Run workflow** on the `main` branch.
+4. When the run finishes successfully, open it and download the `SmartRoute-debug-apk` artifact.
+5. Extract the ZIP and install `app-debug.apk` on your Android phone. Allow installation from your browser/files app if Android asks.
+
+The workflow also runs automatically after pushes to `main`.
+
+## Limitations
+- This is a VPN tunnel client, not an automatic detector of which individual apps are throttled.
+- All phone traffic is routed through the tunnel while connected; there is no per-app selection.
+- A VPN cannot fix weak Wi-Fi signal or insufficient internet capacity. The network must allow the WireGuard server endpoint and UDP traffic.
+- Reconnection is best-effort while Android keeps the app process alive. Android battery/background restrictions may affect it.
+
+## License
+WireGuard's embedded tunnel library is Apache-2.0. See the upstream WireGuard Android project for its license and notices.
